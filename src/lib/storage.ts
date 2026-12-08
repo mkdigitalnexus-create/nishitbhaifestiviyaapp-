@@ -11,7 +11,9 @@ import path from "node:path";
 
 export const STORAGE_ROOT = path.resolve(
   /*turbopackIgnore: true*/ process.env.STORAGE_ROOT ||
-    path.join(/*turbopackIgnore: true*/ process.cwd(), "storage")
+    (process.env.VERCEL
+      ? path.join(/*turbopackIgnore: true*/ "/tmp", "frameflow-storage")
+      : path.join(/*turbopackIgnore: true*/ process.cwd(), "storage"))
 );
 
 export const STORAGE_SUBDIRS = [
