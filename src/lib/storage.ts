@@ -9,12 +9,27 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-export const STORAGE_ROOT = path.resolve(
-  /*turbopackIgnore: true*/ process.env.STORAGE_ROOT ||
-    (process.env.VERCEL
-      ? path.join(/*turbopackIgnore: true*/ "/tmp", "frameflow-storage")
-      : path.join(/*turbopackIgnore: true*/ process.cwd(), "storage"))
-);
+function resolveConfiguredStorageRoot(): string {
+  const configured = process.env.STORAGE_ROOT?.trim();
+
+  // Vercel serverless functions have a read-only /var/task filesystem; only /tmp is writable.
+  if (process.env.VERCEL) {
+    if (
+      configured &&
+      (configured === "/tmp" || configured.startsWith("/tmp/"))
+    ) {
+      return path.resolve(/*turbopackIgnore: true*/ configured);
+    }
+    return path.resolve(/*turbopackIgnore: true*/ "/tmp", "frameflow-storage");
+  }
+
+  return path.resolve(
+    /*turbopackIgnore: true*/ configured ||
+      path.join(/*turbopackIgnore: true*/ process.cwd(), "storage")
+  );
+}
+
+export const STORAGE_ROOT = resolveConfiguredStorageRoot();
 
 export const STORAGE_SUBDIRS = [
   "frames/black",
