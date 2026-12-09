@@ -37,25 +37,22 @@ export async function findCustomerByIdentifier(
   }
 
   const upperCode = identifier.toUpperCase();
-  const byCode = await ClientFrameModel.findOne({
-    $or: [{ globalId: upperCode }, { separateId: upperCode }],
-  }).lean();
-  if (byCode) return byCode;
-
   const digits = identifier.replace(/\D/g, "");
+  const orConditions: Record<string, unknown>[] = [
+    { globalId: upperCode },
+    { separateId: upperCode },
+    { companyName: new RegExp(`^${escapeRegex(identifier)}$`, "i") },
+  ];
+
   if (digits.length >= 10) {
     const lastTen = digits.slice(-10);
     const spacedPattern = `${lastTen.slice(0, 5)}\\s*${lastTen.slice(5)}`;
-    const byPhone = await ClientFrameModel.findOne({
+    orConditions.unshift({
       whatsappNo: { $regex: new RegExp(`${spacedPattern}$`) },
-    }).lean();
-    if (byPhone) return byPhone;
+    });
   }
 
-  const byExactCompany = await ClientFrameModel.findOne({
-    companyName: new RegExp(`^${escapeRegex(identifier)}$`, "i"),
-  }).lean();
-  return byExactCompany;
+  return ClientFrameModel.findOne({ $or: orConditions }).lean();
 }
 
 export function buildCustomerSummary(
