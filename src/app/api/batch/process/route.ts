@@ -19,6 +19,7 @@ import { loadServerPackage } from "@/lib/server-require";
 import {
   copyFileToStorage,
   deleteFileFromStorage,
+  ensureLocalStorageFile,
   ensureStorageDirs,
   fromStorageUrl,
   resolveStoragePath,
@@ -69,7 +70,12 @@ async function resolveFrameToDiskPath(
 ): Promise<string> {
   const relative = fromStorageUrl(urlOrPath);
   if (relative) {
-    return resolveStoragePath(relative);
+    try {
+      return await ensureLocalStorageFile(relative);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(`Missing frame for ${cacheKey} (${relative}): ${msg}`);
+    }
   }
 
   if (urlOrPath.startsWith("data:")) {

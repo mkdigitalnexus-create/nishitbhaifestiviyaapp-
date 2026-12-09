@@ -8,6 +8,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { connectToDatabase } from "@/lib/mongodb";
+import { StoredFileModel } from "@/models/StoredFile";
+
+const MAX_MONGO_FILE_BYTES = 14 * 1024 * 1024;
 
 function resolveConfiguredStorageRoot(): string {
   const configured = process.env.STORAGE_ROOT?.trim();
@@ -109,9 +113,117 @@ export async function ensureStorageDirs(): Promise<void> {
   );
 }
 
+function normalizeRelativePath(relativePath: string): string {
+  const segments = normalizeSubDirSegments(relativePath);
+  if (segments.length === 0) {
+    throw new Error(`Invalid storage path: "${relativePath}"`);
+  }
+  return path.posix.join(...segments);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function toNodeBuffer(value: unknown): Buffer {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (
+    value &&
+    typeof value === "object" &&
+    "value" in value &&
+    typeof (value as { value: unknown }).value === "function"
+  ) {
+    const raw = (value as { value: (asRaw?: boolean) => unknown }).value(true);
+    if (Buffer.isBuffer(raw) || raw instanceof Uint8Array) {
+      return Buffer.from(raw);
+    }
+  }
+  if (
+    value &&
+    typeof value === "object" &&
+    "buffer" in value &&
+    (value as { buffer: unknown }).buffer instanceof Uint8Array
+  ) {
+    return Buffer.from((value as { buffer: Uint8Array }).buffer);
+  }
+  throw new Error("Invalid binary payload stored in database.");
+}
+
+async function persistFileToDatabase(
+  relativePath: string,
+  buffer: Buffer
+): Promise<void> {
+  if (buffer.length > MAX_MONGO_FILE_BYTES) {
+    return;
+  }
+
+  const normalized = normalizeRelativePath(relativePath);
+  if (normalized === "temp" || normalized.startsWith("temp/")) {
+    return;
+  }
+
+  await connectToDatabase();
+  await StoredFileModel.updateOne(
+    { path: normalized },
+    {
+      $set: {
+        contentType: getContentType(normalized),
+        size: buffer.length,
+        data: buffer,
+      },
+    },
+    { upsert: true }
+  );
+}
+
 /**
- * Saves a Buffer under `STORAGE_ROOT/<subDir>/<filename>` and returns
- * the normalized relative path (e.g. `frames/black/blk-01.png`).
+ * Ensures a file exists on local/tmp disk (`STORAGE_ROOT`), restoring it from
+ * MongoDB (`StoredFileModel`) if the ephemeral filesystem lost it.
+ */
+export async function ensureLocalStorageFile(
+  relativePath: string
+): Promise<string> {
+  const normalized = normalizeRelativePath(relativePath);
+  const targetFile = resolveStoragePath(normalized);
+
+  try {
+    await stat(targetFile);
+    return targetFile;
+  } catch (error) {
+    const isNotFound =
+      error instanceof Error &&
+      "code" in error &&
+      (error as NodeJS.ErrnoException).code === "ENOENT";
+    if (!isNotFound) {
+      throw error;
+    }
+  }
+
+  await connectToDatabase();
+  const stored = await StoredFileModel.findOne({ path: normalized }).select({
+    data: 1,
+    _id: 0,
+  });
+
+  if (!stored?.data) {
+    const missingErr = new Error(
+      `File "${normalized}" is missing from ephemeral storage and was not found in the database. Re-upload this frame via Edit Client to persist it.`
+    ) as NodeJS.ErrnoException;
+    missingErr.code = "ENOENT";
+    throw missingErr;
+  }
+
+  const buffer = toNodeBuffer(stored.data);
+  await mkdir(path.dirname(targetFile), { recursive: true });
+  await writeFile(targetFile, buffer);
+
+  return targetFile;
+}
+
+/**
+ * Saves a Buffer under `STORAGE_ROOT/<subDir>/<filename>` and persists a copy
+ * in MongoDB (up to 14 MB) so serverless /tmp restarts can self-heal.
  */
 export async function saveFileToStorage(
   buffer: Buffer,
@@ -126,6 +238,7 @@ export async function saveFileToStorage(
 
   await mkdir(targetDir, { recursive: true });
   await writeFile(targetFile, buffer);
+  await persistFileToDatabase(relativePath, buffer);
 
   return relativePath;
 }
@@ -149,47 +262,66 @@ export async function copyFileToStorage(
   await copyFile(sourceDiskPath, targetFile);
   const info = await stat(targetFile);
 
+  if (info.size <= MAX_MONGO_FILE_BYTES) {
+    const buffer = await readFile(targetFile);
+    await persistFileToDatabase(relativePath, buffer);
+  }
+
   return { relativePath, fileSize: info.size };
 }
 
 /**
- * Reads a file from `STORAGE_ROOT` using its normalized relative path.
+ * Reads a file from `STORAGE_ROOT` (hydrating from MongoDB if missing locally).
  */
 export async function readFileFromStorage(
   relativePath: string
 ): Promise<Buffer> {
-  const targetFile = resolveStoragePath(relativePath);
+  const targetFile = await ensureLocalStorageFile(relativePath);
   return readFile(targetFile);
 }
 
 /**
- * Deletes a file from `STORAGE_ROOT` if present. Returns true if deleted.
+ * Deletes a file from `STORAGE_ROOT` and MongoDB if present. Returns true if deleted.
  */
 export async function deleteFileFromStorage(
   relativePath: string
 ): Promise<boolean> {
-  const targetFile = resolveStoragePath(relativePath);
+  const normalized = normalizeRelativePath(relativePath);
+  const targetFile = resolveStoragePath(normalized);
+  let deletedLocal = false;
+
   try {
     await unlink(targetFile);
-    return true;
+    deletedLocal = true;
   } catch (error) {
     if (
-      error instanceof Error &&
-      "code" in error &&
-      (error as NodeJS.ErrnoException).code === "ENOENT"
+      !(
+        error instanceof Error &&
+        "code" in error &&
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+      )
     ) {
-      return false;
+      throw error;
     }
-    throw error;
   }
+
+  await connectToDatabase();
+  const dbResult = await StoredFileModel.deleteOne({ path: normalized });
+  return deletedLocal || (dbResult.deletedCount ?? 0) > 0;
 }
 
 /**
- * Recursively removes a subdirectory inside `STORAGE_ROOT` if it exists.
+ * Recursively removes a subdirectory inside `STORAGE_ROOT` and its DB records.
  */
 export async function removeStorageDir(relativeDir: string): Promise<void> {
-  const targetDir = resolveStoragePath(relativeDir);
+  const normalizedDir = normalizeRelativePath(relativeDir);
+  const targetDir = resolveStoragePath(normalizedDir);
   await rm(targetDir, { recursive: true, force: true });
+
+  await connectToDatabase();
+  await StoredFileModel.deleteMany({
+    path: new RegExp(`^${escapeRegExp(normalizedDir)}(?:/|$)`),
+  });
 }
 
 export function toStorageUrl(relativePath: string): string {
@@ -217,7 +349,7 @@ export function getContentType(filePath: string): string {
 }
 
 export async function statStorageFile(relativePath: string) {
-  const targetFile = resolveStoragePath(relativePath);
+  const targetFile = await ensureLocalStorageFile(relativePath);
   const fileStat = await stat(targetFile);
   return { targetFile, fileStat };
 }
