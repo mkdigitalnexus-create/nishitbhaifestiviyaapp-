@@ -1,0 +1,1037 @@
+================================================================================
+FRAMEFLOW STUDIO - FLUTTER MOBILE APP INTEGRATION GUIDE (CUSTOMER PORTAL)
+================================================================================
+Production Base URL : https://nishitbhaifestiviyaapp.vercel.app
+Android Emulator    : http://10.0.2.2:3000
+iOS Simulator       : http://localhost:3000
+Updated             : 2026-12-08
+
+This guide explains step-by-step how to connect a Flutter customer app to the
+FrameFlow Studio backend so each customer can:
+  1. Log in using their WhatsApp Number, Separate ID (e.g. BLK-01), Global ID
+     (e.g. FF-001), or Customer ID.
+  2. See today's asset update banner (e.g. "Your 2 assets for 2026-12-08 are
+     ready to download.") and browse only their own 1080x1080 Posts & Reels.
+  3. Download individual PNG/MP4 assets or all of their assets as a ZIP.
+  4. View daily Stories pushed from the admin panel.
+
+Note on daily lifecycle:
+- Multiple batches uploaded by the admin on the SAME day accumulate under that
+  date so the customer sees all of today's assets.
+- When the admin generates a batch on a NEW day, previous days' generated
+  customer assets are automatically removed so there are no stale conflicts.
+
+
+--------------------------------------------------------------------------------
+1. BACKEND API ENDPOINTS SUMMARY
+--------------------------------------------------------------------------------
+All customer-facing endpoints already return CORS headers and JSON.
+
+1) Customer Login & Full Dashboard Feed (1-URL Connect - RECOMMENDED)
+   GET /api/mobile/customer/{identifier}
+   OR
+   GET /api/mobile/customer?identifier={identifier}
+   (Query aliases also supported: ?whatsapp=..., ?code=..., ?id=...)
+
+   What {identifier} accepts:
+   - WhatsApp number (last 10 digits matched, with or without +91 / spaces):
+     Example: /api/mobile/customer/9825011420
+   - Category Separate ID (case-insensitive):
+     Example: /api/mobile/customer/BLK-01
+   - Global ID (case-insensitive):
+     Example: /api/mobile/customer/FF-001
+   - MongoDB Customer ID:
+     Example: /api/mobile/customer/6b1666e616e014065bda4eaf
+   - Exact Company Name (case-insensitive, URL-encoded)
+
+   Success (200 OK) JSON Response:
+   {
+     "customer": {
+       "id": "6b1666e616e014065bda4eaf",
+       "globalId": "FF-001",
+       "separateId": "BLK-01",
+       "category": "black",
+       "companyName": "Aarav Jewelcraft Pvt Ltd",
+       "personName": "Aarav Patel",
+       "whatsappNo": "+91 98250 11420",
+       "startDate": "2026-12-01",
+       "endDate": "2027-11-30",
+       "postFrameUrl": "/api/storage/frames/black/blk-01-post-1733560000.png",
+       "reelFrameUrl": "/api/storage/frames/black/blk-01-reel-1733560000.png",
+       "assetCount": 2,
+       "createdAt": "2026-12-07T09:30:00.000Z"
+     },
+     "summary": {
+       "batchDate": "2026-12-08",
+       "todayCount": 2,
+       "totalAssets": 2,
+       "hasNewAssets": true,
+       "notificationText": "Your 2 assets for 2026-12-08 are ready to download.",
+       "lastUpdatedAt": "2026-12-08T05:10:00.000Z"
+     },
+     "downloadAllZipUrl": "https://nishitbhaifestiviyaapp.vercel.app/api/clients/6b1666e616e014065bda4eaf/assets/download",
+     "assets": [
+       {
+         "id": "6b1688a116e014065bda4eb5",
+         "clientId": "6b1666e616e014065bda4eaf",
+         "jobId": "d43453c2-8a43-4058-864b-f67ef4c15714",
+         "mediaType": "post",
+         "category": "black",
+         "batchDate": "2026-12-08",
+         "sourceFilename": "festival-1.png",
+         "outputFilename": "output_1_blk-01.png",
+         "assetUrl": "/api/storage/assets/6b1666.../2026-12-08-d43453c2-output_1_blk-01.png",
+         "width": 1080,
+         "height": 1080,
+         "fileSize": 84120,
+         "createdAt": "2026-12-08T05:10:00.000Z",
+         "previewUrl": "https://nishitbhaifestiviyaapp.vercel.app/api/storage/assets/6b1666.../2026-12-08-d43453c2-output_1_blk-01.png",
+         "downloadUrl": "https://nishitbhaifestiviyaapp.vercel.app/api/clients/6b1666e616e014065bda4eaf/assets/6b1688a116e014065bda4eb5/download"
+       }
+     ],
+     "stories": [
+       {
+         "id": "6b1690...",
+         "option": "Questions",
+         "mediaUrl": "https://nishitbhaifestiviyaapp.vercel.app/api/storage/stories/story-1733560000.png",
+         "storyText": "Which festival template do you want next?",
+         "createdAt": "2026-12-08T04:00:00.000Z"
+       }
+     ]
+   }
+
+   Error (404 Not Found):
+   {
+     "error": "Customer not found. Pass a valid id, globalId (e.g. FF-001), separateId (e.g. BLK-01), or WhatsApp number."
+   }
+
+2) Assets-Only Endpoint (Optional filter by mediaType & date)
+   GET /api/clients/{clientId}/assets
+   Optional query params: ?mediaType=post|reel&date=YYYY-MM-DD
+   Returns: { "client": {...}, "summary": {...}, "downloadAllZipUrl": "...", "assets": [...] }
+
+3) Download Single Asset (Enforces clientId ownership)
+   GET /api/clients/{clientId}/assets/{assetId}/download
+   Returns binary file stream (image/png or video/mp4) with
+   Content-Disposition: attachment; filename="<outputFilename>"
+   (Returns 404 if assetId does not belong to clientId.)
+
+4) Download All Customer Assets as ZIP (Only this customer's files)
+   GET /api/clients/{clientId}/assets/download
+   Optional query params: ?mediaType=post|reel&jobId=...
+   Returns application/zip stream with filename "<separateId>-<company>-assets.zip".
+
+5) Preview / Stream Media (Images & Videos with Range support)
+   GET /api/storage/{relativePath}
+   Use `asset.previewUrl` (or `story.mediaUrl`) directly in Flutter Image.network
+   or video_player.
+
+
+--------------------------------------------------------------------------------
+2. FLUTTER DEPENDENCIES (pubspec.yaml)
+--------------------------------------------------------------------------------
+Add these packages to your Flutter project's `pubspec.yaml`:
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  dio: ^5.7.0
+  shared_preferences: ^2.3.3
+  path_provider: ^2.1.5
+  open_filex: ^4.5.0
+  share_plus: ^10.1.2
+  # Optional if you want to save directly to phone Gallery:
+  # gal: ^2.3.0
+  # Optional if you want inline MP4 Reel playback:
+  # video_player: ^2.9.2
+
+Run:
+  flutter pub get
+
+
+--------------------------------------------------------------------------------
+3. ANDROID & iOS PERMISSIONS
+--------------------------------------------------------------------------------
+Android (android/app/src/main/AndroidManifest.xml):
+Inside <manifest>:
+  <uses-permission android:name="android.permission.INTERNET" />
+
+If saving to public Downloads/Gallery on Android 12 or lower:
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+                   android:maxSdkVersion="29" />
+
+iOS (ios/Runner/Info.plist):
+If using `gal` to save images/videos to Photos:
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Save your branded festival posts and reels to your photo library.</string>
+
+
+--------------------------------------------------------------------------------
+4. STEP 1 - CREATE DATA MODELS (lib/models/frameflow_models.dart)
+--------------------------------------------------------------------------------
+```dart
+class CustomerProfile {
+  final String id;
+  final String globalId;
+  final String separateId;
+  final String category;
+  final String companyName;
+  final String personName;
+  final String whatsappNo;
+  final String startDate;
+  final String endDate;
+  final String postFrameUrl;
+  final String? reelFrameUrl;
+  final int assetCount;
+
+  CustomerProfile({
+    required this.id,
+    required this.globalId,
+    required this.separateId,
+    required this.category,
+    required this.companyName,
+    required this.personName,
+    required this.whatsappNo,
+    required this.startDate,
+    required this.endDate,
+    required this.postFrameUrl,
+    this.reelFrameUrl,
+    required this.assetCount,
+  });
+
+  factory CustomerProfile.fromJson(Map<String, dynamic> json) {
+    return CustomerProfile(
+      id: json['id'] ?? '',
+      globalId: json['globalId'] ?? '',
+      separateId: json['separateId'] ?? '',
+      category: json['category'] ?? '',
+      companyName: json['companyName'] ?? '',
+      personName: json['personName'] ?? '',
+      whatsappNo: json['whatsappNo'] ?? '',
+      startDate: json['startDate'] ?? '',
+      endDate: json['endDate'] ?? '',
+      postFrameUrl: json['postFrameUrl'] ?? '',
+      reelFrameUrl: json['reelFrameUrl'],
+      assetCount: (json['assetCount'] ?? 0) as int,
+    );
+  }
+}
+
+class AssetSummary {
+  final String batchDate;
+  final int todayCount;
+  final int totalAssets;
+  final bool hasNewAssets;
+  final String notificationText;
+  final String? lastUpdatedAt;
+
+  AssetSummary({
+    required this.batchDate,
+    required this.todayCount,
+    required this.totalAssets,
+    required this.hasNewAssets,
+    required this.notificationText,
+    this.lastUpdatedAt,
+  });
+
+  factory AssetSummary.fromJson(Map<String, dynamic> json) {
+    return AssetSummary(
+      batchDate: json['batchDate'] ?? '',
+      todayCount: (json['todayCount'] ?? 0) as int,
+      totalAssets: (json['totalAssets'] ?? 0) as int,
+      hasNewAssets: (json['hasNewAssets'] ?? false) as bool,
+      notificationText: json['notificationText'] ?? '',
+      lastUpdatedAt: json['lastUpdatedAt'],
+    );
+  }
+}
+
+class CustomerAsset {
+  final String id;
+  final String clientId;
+  final String jobId;
+  final String mediaType; // "post" or "reel"
+  final String category;
+  final String batchDate;
+  final String sourceFilename;
+  final String outputFilename;
+  final String previewUrl;
+  final String downloadUrl;
+  final int width;
+  final int height;
+  final int fileSize;
+  final String createdAt;
+
+  CustomerAsset({
+    required this.id,
+    required this.clientId,
+    required this.jobId,
+    required this.mediaType,
+    required this.category,
+    required this.batchDate,
+    required this.sourceFilename,
+    required this.outputFilename,
+    required this.previewUrl,
+    required this.downloadUrl,
+    required this.width,
+    required this.height,
+    required this.fileSize,
+    required this.createdAt,
+  });
+
+  factory CustomerAsset.fromJson(Map<String, dynamic> json) {
+    return CustomerAsset(
+      id: json['id'] ?? '',
+      clientId: json['clientId'] ?? '',
+      jobId: json['jobId'] ?? '',
+      mediaType: json['mediaType'] ?? 'post',
+      category: json['category'] ?? '',
+      batchDate: json['batchDate'] ?? '',
+      sourceFilename: json['sourceFilename'] ?? '',
+      outputFilename: json['outputFilename'] ?? '',
+      previewUrl: json['previewUrl'] ?? '',
+      downloadUrl: json['downloadUrl'] ?? '',
+      width: (json['width'] ?? 1080) as int,
+      height: (json['height'] ?? 1080) as int,
+      fileSize: (json['fileSize'] ?? 0) as int,
+      createdAt: json['createdAt'] ?? '',
+    );
+  }
+}
+
+class StoryItem {
+  final String id;
+  final String option;
+  final String mediaUrl;
+  final String storyText;
+  final String createdAt;
+
+  StoryItem({
+    required this.id,
+    required this.option,
+    required this.mediaUrl,
+    required this.storyText,
+    required this.createdAt,
+  });
+
+  factory StoryItem.fromJson(Map<String, dynamic> json) {
+    return StoryItem(
+      id: json['id'] ?? '',
+      option: json['option'] ?? 'All',
+      mediaUrl: json['mediaUrl'] ?? '',
+      storyText: json['storyText'] ?? '',
+      createdAt: json['createdAt'] ?? '',
+    );
+  }
+}
+
+class CustomerDashboardResponse {
+  final CustomerProfile customer;
+  final AssetSummary summary;
+  final String downloadAllZipUrl;
+  final List<CustomerAsset> assets;
+  final List<StoryItem> stories;
+
+  CustomerDashboardResponse({
+    required this.customer,
+    required this.summary,
+    required this.downloadAllZipUrl,
+    required this.assets,
+    required this.stories,
+  });
+
+  factory CustomerDashboardResponse.fromJson(Map<String, dynamic> json) {
+    return CustomerDashboardResponse(
+      customer: CustomerProfile.fromJson(json['customer'] ?? {}),
+      summary: AssetSummary.fromJson(json['summary'] ?? {}),
+      downloadAllZipUrl: json['downloadAllZipUrl'] ?? '',
+      assets: ((json['assets'] ?? []) as List)
+          .map((e) => CustomerAsset.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      stories: ((json['stories'] ?? []) as List)
+          .map((e) => StoryItem.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+}
+```
+
+
+--------------------------------------------------------------------------------
+5. STEP 2 - API & DOWNLOAD SERVICE (lib/services/frameflow_api.dart)
+--------------------------------------------------------------------------------
+```dart
+import 'dart:convert';
+import 'dart:io';
+import 'package:dio/dio.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/frameflow_models.dart';
+
+class FrameFlowApiService {
+  static const String baseUrl = 'https://nishitbhaifestiviyaapp.vercel.app';
+  static const String _prefClientIdKey = 'ff_client_id';
+  static const String _prefIdentifierKey = 'ff_login_identifier';
+
+  final Dio _dio = Dio();
+
+  /// Logs in using WhatsApp number, Separate ID (BLK-01), Global ID (FF-001),
+  /// or MongoDB ID and saves the session locally.
+  Future<CustomerDashboardResponse> loginAndFetch(String identifier) async {
+    final trimmed = identifier.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('Please enter your WhatsApp number or Customer ID.');
+    }
+
+    final uri = Uri.parse(
+      '$baseUrl/api/mobile/customer/${Uri.encodeComponent(trimmed)}',
+    );
+    final response = await http.get(uri);
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+
+    if (response.statusCode != 200) {
+      throw Exception(body['error'] ?? 'Unable to find customer account.');
+    }
+
+    final data = CustomerDashboardResponse.fromJson(body);
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefClientIdKey, data.customer.id);
+    await prefs.setString(_prefIdentifierKey, trimmed);
+
+    return data;
+  }
+
+  /// Restores saved session if the customer already logged in earlier.
+  Future<String?> getSavedClientId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_prefClientIdKey);
+  }
+
+  Future<void> logout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefClientIdKey);
+    await prefs.remove(_prefIdentifierKey);
+  }
+
+  /// Fetches latest assets, daily count summary, and stories by saved clientId.
+  Future<CustomerDashboardResponse> fetchDashboardByClientId(
+    String clientId,
+  ) async {
+    final uri = Uri.parse(
+      '$baseUrl/api/mobile/customer/${Uri.encodeComponent(clientId)}',
+    );
+    final response = await http.get(uri);
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+
+    if (response.statusCode != 200) {
+      throw Exception(body['error'] ?? 'Failed to refresh customer assets.');
+    }
+    return CustomerDashboardResponse.fromJson(body);
+  }
+
+  /// Downloads a single asset (PNG or MP4) to app documents directory.
+  Future<File> downloadAssetFile({
+    required CustomerAsset asset,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final safeName = '${asset.batchDate}_${asset.outputFilename}';
+    final savePath = '${dir.path}/$safeName';
+
+    await _dio.download(
+      asset.downloadUrl,
+      savePath,
+      onReceiveProgress: onProgress,
+    );
+    return File(savePath);
+  }
+
+  /// Downloads ONLY this customer's assets as a single ZIP file.
+  Future<File> downloadCustomerZip({
+    required String downloadAllZipUrl,
+    required String separateId,
+    String? mediaTypeFilter, // null, 'post', or 'reel'
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final url = (mediaTypeFilter != null && mediaTypeFilter != 'all')
+        ? '$downloadAllZipUrl?mediaType=$mediaTypeFilter'
+        : downloadAllZipUrl;
+    final savePath = '${dir.path}/${separateId.toLowerCase()}-assets.zip';
+
+    await _dio.download(
+      url,
+      savePath,
+      onReceiveProgress: onProgress,
+    );
+    return File(savePath);
+  }
+}
+```
+
+
+--------------------------------------------------------------------------------
+6. STEP 3 - LOGIN SCREEN (lib/screens/login_screen.dart)
+--------------------------------------------------------------------------------
+```dart
+import 'package:flutter/material.dart';
+import '../models/frameflow_models.dart';
+import '../services/frameflow_api.dart';
+import 'customer_home_screen.dart';
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _controller = TextEditingController();
+  final _api = FrameFlowApiService();
+  bool _isLoading = false;
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleLogin() async {
+    setState(() {
+      _isLoading = true;
+      _errorText = null;
+    });
+
+    try {
+      final dashboard = await _api.loginAndFetch(_controller.text);
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => CustomerHomeScreen(
+            clientId: dashboard.customer.id,
+            initialData: dashboard,
+          ),
+        ),
+      );
+    } catch (e) {
+      setState(() {
+        _errorText = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8FAFC),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 420),
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'FrameFlow Studio',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Sign in with your WhatsApp number or Customer ID (e.g. BLK-01)',
+                    style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                  ),
+                  const SizedBox(height: 20),
+                  TextField(
+                    controller: _controller,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _handleLogin(),
+                    decoration: InputDecoration(
+                      labelText: 'WhatsApp No. or Customer ID',
+                      hintText: '9825011420 or BLK-01',
+                      errorText: _errorText,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 46,
+                    child: ElevatedButton(
+                      onPressed: _isLoading ? null : _handleLogin,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0F172A),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: _isLoading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text('Continue to My Assets'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+
+--------------------------------------------------------------------------------
+7. STEP 4 - CUSTOMER DASHBOARD & DOWNLOADS (lib/screens/customer_home_screen.dart)
+--------------------------------------------------------------------------------
+```dart
+import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:share_plus/share_plus.dart';
+import '../models/frameflow_models.dart';
+import '../services/frameflow_api.dart';
+import 'login_screen.dart';
+
+class CustomerHomeScreen extends StatefulWidget {
+  final String clientId;
+  final CustomerDashboardResponse? initialData;
+
+  const CustomerHomeScreen({
+    super.key,
+    required this.clientId,
+    this.initialData,
+  });
+
+  @override
+  State<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
+}
+
+class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
+  final _api = FrameFlowApiService();
+  CustomerDashboardResponse? _data;
+  bool _isLoading = true;
+  String _filter = 'all'; // 'all' | 'post' | 'reel'
+  String? _downloadingId;
+  bool _downloadingZip = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialData != null) {
+      _data = widget.initialData;
+      _isLoading = false;
+    } else {
+      _refresh();
+    }
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final fresh = await _api.fetchDashboardByClientId(widget.clientId);
+      if (!mounted) return;
+      setState(() {
+        _data = fresh;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _downloadSingle(CustomerAsset asset) async {
+    setState(() => _downloadingId = asset.id);
+    try {
+      final file = await _api.downloadAssetFile(asset: asset);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Saved ${asset.outputFilename}'),
+          action: SnackBarAction(
+            label: 'Share / Open',
+            onPressed: () => OpenFilex.open(file.path),
+          ),
+        ),
+      );
+      await Share.shareXFiles([XFile(file.path)]);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Download failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingId = null);
+    }
+  }
+
+  Future<void> _downloadAllZip() async {
+    final data = _data;
+    if (data == null || data.assets.isEmpty) return;
+
+    setState(() => _downloadingZip = true);
+    try {
+      final file = await _api.downloadCustomerZip(
+        downloadAllZipUrl: data.downloadAllZipUrl,
+        separateId: data.customer.separateId,
+        mediaTypeFilter: _filter,
+      );
+      if (!mounted) return;
+      await OpenFilex.open(file.path);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('ZIP download failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingZip = false);
+    }
+  }
+
+  Future<void> _logout() async {
+    await _api.logout();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = _data;
+    final filteredAssets = (data?.assets ?? []).where((a) {
+      if (_filter == 'all') return true;
+      return a.mediaType == _filter;
+    }).toList();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8FAFC),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              data?.customer.companyName ?? 'My Assets',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            if (data != null)
+              Text(
+                '${data.customer.separateId} · ${data.customer.personName}',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Logout',
+            onPressed: _logout,
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : data == null
+              ? Center(
+                  child: ElevatedButton(
+                    onPressed: _refresh,
+                    child: const Text('Retry'),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      // Daily Update Banner ("Today's asset 1 is ready")
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: data.summary.hasNewAssets
+                              ? const Color(0xFFECFDF5)
+                              : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: data.summary.hasNewAssets
+                                ? const Color(0xFFA7F3D0)
+                                : const Color(0xFFE2E8F0),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.notifications_active_outlined,
+                              color: data.summary.hasNewAssets
+                                  ? const Color(0xFF059669)
+                                  : const Color(0xFF64748B),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    data.summary.notificationText,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Date: ${data.summary.batchDate} · Total today: ${data.summary.todayCount}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Color(0xFF475569),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Filter Pills + Download All ZIP Button
+                      Row(
+                        children: [
+                          ChoiceChip(
+                            label: Text('All (${data.assets.length})'),
+                            selected: _filter == 'all',
+                            onSelected: (_) => setState(() => _filter = 'all'),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: const Text('Posts'),
+                            selected: _filter == 'post',
+                            onSelected: (_) => setState(() => _filter = 'post'),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: const Text('Reels'),
+                            selected: _filter == 'reel',
+                            onSelected: (_) => setState(() => _filter = 'reel'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      if (filteredAssets.isNotEmpty)
+                        SizedBox(
+                          height: 44,
+                          child: ElevatedButton.icon(
+                            onPressed: _downloadingZip ? null : _downloadAllZip,
+                            icon: const Icon(Icons.archive_outlined, size: 18),
+                            label: Text(
+                              _downloadingZip
+                                  ? 'Downloading ZIP...'
+                                  : 'Download My Assets (ZIP)',
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF0F172A),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 16),
+
+                      // 1080x1080 Assigned Assets List
+                      if (filteredAssets.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 40),
+                          child: Center(
+                            child: Text(
+                              'No creatives assigned for today yet. Pull down to refresh.',
+                              style: TextStyle(color: Color(0xFF64748B)),
+                            ),
+                          ),
+                        )
+                      else
+                        ...filteredAssets.map((asset) {
+                          final busy = _downloadingId == asset.id;
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: const Color(0xFFE2E8F0),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (asset.mediaType == 'post')
+                                  AspectRatio(
+                                    aspectRatio: 1,
+                                    child: ClipRRect(
+                                      borderRadius: const BorderRadius.vertical(
+                                        top: Radius.circular(14),
+                                      ),
+                                      child: Image.network(
+                                        asset.previewUrl,
+                                        fit: BoxFit.contain,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Container(
+                                    height: 220,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF0F172A),
+                                      borderRadius: BorderRadius.vertical(
+                                        top: Radius.circular(14),
+                                      ),
+                                    ),
+                                    child: const Center(
+                                      child: Icon(
+                                        Icons.play_circle_outline,
+                                        color: Colors.white,
+                                        size: 48,
+                                      ),
+                                    ),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              asset.outputFilename,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                            Text(
+                                              '${asset.width}x${asset.height} · ${asset.mediaType.toUpperCase()} · ${asset.batchDate}',
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: Color(0xFF64748B),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      ElevatedButton.icon(
+                                        onPressed: busy
+                                            ? null
+                                            : () => _downloadSingle(asset),
+                                        icon: const Icon(
+                                          Icons.download,
+                                          size: 16,
+                                        ),
+                                        label: Text(
+                                          busy ? 'Saving...' : 'Download',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
+                ),
+    );
+  }
+}
+```
+
+
+--------------------------------------------------------------------------------
+8. STEP 5 - APP ENTRY / AUTO-LOGIN (lib/main.dart)
+--------------------------------------------------------------------------------
+```dart
+import 'package:flutter/material.dart';
+import 'screens/customer_home_screen.dart';
+import 'screens/login_screen.dart';
+import 'services/frameflow_api.dart';
+
+void main() {
+  runApp(const FrameFlowCustomerApp());
+}
+
+class FrameFlowCustomerApp extends StatelessWidget {
+  const FrameFlowCustomerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'FrameFlow Customer',
+      debugShowCheckedModeBanner: false,
+      home: FutureBuilder<String?>(
+        future: FrameFlowApiService().getSavedClientId(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            );
+          }
+          final savedId = snapshot.data;
+          if (savedId != null && savedId.isNotEmpty) {
+            return CustomerHomeScreen(clientId: savedId);
+          }
+          return const LoginScreen();
+        },
+      ),
+    );
+  }
+}
+```
+
+
+--------------------------------------------------------------------------------
+9. PRODUCTION HOSTING NOTE (VERCEL VS VPS)
+--------------------------------------------------------------------------------
+- MongoDB works seamlessly on Vercel (`MONGODB_URI`).
+- On Vercel serverless functions, disk storage falls back to `/tmp/frameflow-storage`,
+  which is ephemeral (files disappear when serverless containers recycle), and
+  `ffmpeg`/`ffprobe` binaries are not installed for MP4 Reels.
+- For full persistent storage of 1080x1080 PNGs + MP4 Reels across days, deploy
+  the exact same Next.js backend on a VPS (Node.js + PM2 + Nginx + ffmpeg) with
+  `STORAGE_ROOT` pointing to a persistent disk folder, and update `baseUrl` in
+  `FrameFlowApiService` to your VPS domain. No Flutter code changes are needed.
+================================================================================
