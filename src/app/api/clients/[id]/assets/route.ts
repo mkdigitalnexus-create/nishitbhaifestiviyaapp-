@@ -54,13 +54,18 @@ export async function GET(
     const serializedAssets = assetDocs.map(serializeClientAsset);
     const todayDate = new Date().toISOString().slice(0, 10);
     const summary = buildCustomerSummary(serializedAssets, todayDate);
+    const prefix = request.nextUrl.origin.replace(/\/$/, "");
 
     return NextResponse.json(
       {
         client: serializeClientFrame(clientDoc, serializedAssets.length),
         summary,
-        downloadAllZipUrl: `/api/clients/${id}/assets/download`,
-        assets: serializedAssets,
+        downloadAllZipUrl: `${prefix}/api/clients/${id}/assets/download`,
+        assets: serializedAssets.map((asset) => ({
+          ...asset,
+          previewUrl: `${prefix}${asset.assetUrl}`,
+          downloadUrl: `${prefix}/api/clients/${id}/assets/${asset.id}/download`,
+        })),
       },
       { status: 200, headers: MOBILE_CORS_HEADERS }
     );

@@ -1,9 +1,22 @@
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { type NextRequest, NextResponse } from "next/server";
+import {
+  MOBILE_CORS_HEADERS,
+  mobileOptionsResponse,
+} from "@/lib/mobile-customer";
 import { connectToDatabase, mongoose } from "@/lib/mongodb";
 import { fromStorageUrl, getContentType, statStorageFile } from "@/lib/storage";
 import { ClientAssetModel } from "@/models/ClientAsset";
+
+const DOWNLOAD_CORS_HEADERS: Record<string, string> = {
+  ...MOBILE_CORS_HEADERS,
+  "Access-Control-Expose-Headers": "Content-Disposition, Content-Length",
+};
+
+export function OPTIONS() {
+  return mobileOptionsResponse();
+}
 
 export async function GET(
   _request: NextRequest,
@@ -15,7 +28,10 @@ export async function GET(
       !mongoose.Types.ObjectId.isValid(id) ||
       !mongoose.Types.ObjectId.isValid(assetId)
     ) {
-      return NextResponse.json({ error: "Invalid ID." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid ID." },
+        { status: 400, headers: DOWNLOAD_CORS_HEADERS }
+      );
     }
 
     await connectToDatabase();
@@ -29,7 +45,7 @@ export async function GET(
     if (!asset) {
       return NextResponse.json(
         { error: "Asset not found for this customer." },
-        { status: 404 }
+        { status: 404, headers: DOWNLOAD_CORS_HEADERS }
       );
     }
 
@@ -37,16 +53,34 @@ export async function GET(
     if (!relPath) {
       return NextResponse.json(
         { error: "Invalid asset storage path." },
-        { status: 404 }
+        { status: 404, headers: DOWNLOAD_CORS_HEADERS }
       );
     }
 
-    const { targetFile, fileStat } = await statStorageFile(relPath);
-    if (!fileStat.isFile()) {
-      return NextResponse.json(
-        { error: "Asset file not found on disk." },
-        { status: 404 }
-      );
+    let targetFile: string;
+    let fileSize: number;
+    try {
+      const result = await statStorageFile(relPath);
+      if (!result.fileStat.isFile()) {
+        return NextResponse.json(
+          { error: "Asset file not found." },
+          { status: 404, headers: DOWNLOAD_CORS_HEADERS }
+        );
+      }
+      targetFile = result.targetFile;
+      fileSize = result.fileStat.size;
+    } catch (statError) {
+      if (
+        statError instanceof Error &&
+        "code" in statError &&
+        (statError as NodeJS.ErrnoException).code === "ENOENT"
+      ) {
+        return NextResponse.json(
+          { error: "Asset file not found." },
+          { status: 404, headers: DOWNLOAD_CORS_HEADERS }
+        );
+      }
+      throw statError;
     }
 
     const nodeStream = createReadStream(targetFile);
@@ -55,8 +89,9 @@ export async function GET(
     return new NextResponse(webStream, {
       status: 200,
       headers: {
+        ...DOWNLOAD_CORS_HEADERS,
         "Content-Type": getContentType(targetFile),
-        "Content-Length": String(fileStat.size),
+        "Content-Length": String(fileSize),
         "Content-Disposition": `attachment; filename="${asset.outputFilename}"`,
       },
     });
@@ -64,7 +99,7 @@ export async function GET(
     console.error("GET /api/clients/[id]/assets/[assetId]/download error:", error);
     return NextResponse.json(
       { error: "Failed to download asset." },
-      { status: 500 }
+      { status: 500, headers: DOWNLOAD_CORS_HEADERS }
     );
   }
 }

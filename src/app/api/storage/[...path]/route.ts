@@ -1,7 +1,20 @@
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { type NextRequest, NextResponse } from "next/server";
+import {
+  MOBILE_CORS_HEADERS,
+  mobileOptionsResponse,
+} from "@/lib/mobile-customer";
 import { getContentType, statStorageFile } from "@/lib/storage";
+
+const STORAGE_CORS_HEADERS: Record<string, string> = {
+  ...MOBILE_CORS_HEADERS,
+  "Access-Control-Expose-Headers": "Content-Length, Content-Range, Content-Type",
+};
+
+export function OPTIONS() {
+  return mobileOptionsResponse();
+}
 
 export async function GET(
   request: NextRequest,
@@ -12,7 +25,7 @@ export async function GET(
     if (!pathSegments || pathSegments.length === 0) {
       return NextResponse.json(
         { error: "Storage path is required." },
-        { status: 400 }
+        { status: 400, headers: STORAGE_CORS_HEADERS }
       );
     }
 
@@ -25,7 +38,7 @@ export async function GET(
       if (!result.fileStat.isFile()) {
         return NextResponse.json(
           { error: "Requested path is not a file." },
-          { status: 404 }
+          { status: 404, headers: STORAGE_CORS_HEADERS }
         );
       }
       targetFile = result.targetFile;
@@ -36,11 +49,14 @@ export async function GET(
         "code" in error &&
         (error as NodeJS.ErrnoException).code === "ENOENT"
       ) {
-        return NextResponse.json({ error: "File not found." }, { status: 404 });
+        return NextResponse.json(
+          { error: "File not found." },
+          { status: 404, headers: STORAGE_CORS_HEADERS }
+        );
       }
       return NextResponse.json(
         { error: "Invalid storage path." },
-        { status: 400 }
+        { status: 400, headers: STORAGE_CORS_HEADERS }
       );
     }
 
@@ -59,6 +75,7 @@ export async function GET(
           return new NextResponse(null, {
             status: 416,
             headers: {
+              ...STORAGE_CORS_HEADERS,
               "Content-Range": `bytes */${fileSize}`,
             },
           });
@@ -71,6 +88,7 @@ export async function GET(
         return new NextResponse(webStream, {
           status: 206,
           headers: {
+            ...STORAGE_CORS_HEADERS,
             "Content-Type": contentType,
             "Content-Length": String(chunkSize),
             "Content-Range": `bytes ${start}-${end}/${fileSize}`,
@@ -87,6 +105,7 @@ export async function GET(
     return new NextResponse(webStream, {
       status: 200,
       headers: {
+        ...STORAGE_CORS_HEADERS,
         "Content-Type": contentType,
         "Content-Length": String(fileSize),
         "Accept-Ranges": "bytes",
@@ -97,7 +116,7 @@ export async function GET(
     console.error("GET /api/storage/[...path] error:", error);
     return NextResponse.json(
       { error: "Failed to stream file from storage." },
-      { status: 500 }
+      { status: 500, headers: STORAGE_CORS_HEADERS }
     );
   }
 }

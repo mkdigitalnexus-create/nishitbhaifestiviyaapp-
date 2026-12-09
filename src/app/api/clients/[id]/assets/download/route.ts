@@ -1,10 +1,23 @@
 import { PassThrough, Readable } from "node:stream";
 import { ZipArchive, type ArchiverError } from "archiver";
 import { type NextRequest, NextResponse } from "next/server";
+import {
+  MOBILE_CORS_HEADERS,
+  mobileOptionsResponse,
+} from "@/lib/mobile-customer";
 import { connectToDatabase, mongoose } from "@/lib/mongodb";
 import { fromStorageUrl, statStorageFile } from "@/lib/storage";
 import { ClientAssetModel } from "@/models/ClientAsset";
 import { ClientFrameModel } from "@/models/ClientFrame";
+
+const DOWNLOAD_CORS_HEADERS: Record<string, string> = {
+  ...MOBILE_CORS_HEADERS,
+  "Access-Control-Expose-Headers": "Content-Disposition",
+};
+
+export function OPTIONS() {
+  return mobileOptionsResponse();
+}
 
 function sanitizeFilenameSlug(raw: string): string {
   const cleaned = raw
@@ -22,7 +35,10 @@ export async function GET(
   try {
     const { id } = await params;
     if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json({ error: "Invalid client ID." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid client ID." },
+        { status: 400, headers: DOWNLOAD_CORS_HEADERS }
+      );
     }
 
     await connectToDatabase();
@@ -31,7 +47,7 @@ export async function GET(
     if (!clientDoc) {
       return NextResponse.json(
         { error: "Customer not found." },
-        { status: 404 }
+        { status: 404, headers: DOWNLOAD_CORS_HEADERS }
       );
     }
 
@@ -54,7 +70,7 @@ export async function GET(
     if (assets.length === 0) {
       return NextResponse.json(
         { error: "No assigned assets available to download for this customer." },
-        { status: 404 }
+        { status: 404, headers: DOWNLOAD_CORS_HEADERS }
       );
     }
 
@@ -80,7 +96,7 @@ export async function GET(
     if (existingEntries.length === 0) {
       return NextResponse.json(
         { error: "Customer asset files were not found on disk." },
-        { status: 404 }
+        { status: 404, headers: DOWNLOAD_CORS_HEADERS }
       );
     }
 
@@ -110,6 +126,7 @@ export async function GET(
     return new NextResponse(webStream, {
       status: 200,
       headers: {
+        ...DOWNLOAD_CORS_HEADERS,
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="${downloadSlug}-assets.zip"`,
       },
@@ -118,7 +135,7 @@ export async function GET(
     console.error("GET /api/clients/[id]/assets/download error:", error);
     return NextResponse.json(
       { error: "Failed to build customer asset ZIP." },
-      { status: 500 }
+      { status: 500, headers: DOWNLOAD_CORS_HEADERS }
     );
   }
 }
