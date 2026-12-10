@@ -7,10 +7,12 @@ import { promisify } from "node:util";
 import { ZipArchive, type ArchiverError } from "archiver";
 import { type NextRequest, NextResponse } from "next/server";
 import type sharp from "sharp";
-import { sortByFileSizeAsc } from "@/lib/batch";
+import { buildBatchAssignments, sortByFileSizeAsc } from "@/lib/batch";
 import {
   formatDimensionError,
   isExactRequiredDimensions,
+  isSupportedImageFile,
+  isSupportedVideoFile,
   REQUIRED_MEDIA_HEIGHT,
   REQUIRED_MEDIA_WIDTH,
 } from "@/lib/media-spec";
@@ -41,6 +43,37 @@ const execFileAsync = promisify(execFile);
 interface SavedInputFile {
   diskPath: string;
   originalName: string;
+}
+
+function formatProcessError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return "Batch processing failed.";
+  }
+
+  const stderr =
+    "stderr" in error && typeof (error as { stderr?: unknown }).stderr === "string"
+      ? (error as { stderr: string }).stderr
+      : "";
+
+  if (stderr) {
+    const meaningfulLines = stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.length > 0 &&
+          !line.startsWith("ffmpeg version") &&
+          !line.startsWith("built with") &&
+          !line.startsWith("configuration:") &&
+          !line.startsWith("lib") &&
+          !line.startsWith("Copyright")
+      );
+    if (meaningfulLines.length > 0) {
+      return `Video processing error: ${meaningfulLines.slice(-4).join(" | ").slice(0, 320)}`;
+    }
+  }
+
+  return error.message;
 }
 
 function sanitizeZipBaseName(raw: string): string {
@@ -196,9 +229,15 @@ async function processBatchJob(params: {
     await connectToDatabase();
     await mkdir(outputDir, { recursive: true });
 
-    for (let i = 0; i < inputs.length; i += 1) {
-      const { diskPath: inputPath, originalName } = inputs[i];
-      const client = frames[i % frames.length];
+    const assignments = buildBatchAssignments(inputs, frames);
+
+    for (let i = 0; i < assignments.length; i += 1) {
+      const assignment = assignments[i];
+      const { diskPath: inputPath, originalName } = assignment.file;
+      const client = assignment.frame;
+      if (!client) {
+        continue;
+      }
       const clientIdStr = client._id.toString();
 
       let outputFilename: string;
@@ -220,6 +259,7 @@ async function processBatchJob(params: {
         outputPath = path.join(outputDir, outputFilename);
 
         await sharpFn(inputPath)
+          .rotate()
           .resize(REQUIRED_MEDIA_WIDTH, REQUIRED_MEDIA_HEIGHT, { fit: "fill" })
           .composite([{ input: resizedFrame, top: 0, left: 0 }])
           .png()
@@ -234,20 +274,37 @@ async function processBatchJob(params: {
         outputFilename = `output_${i + 1}_${client.separateId.toLowerCase()}.mp4`;
         outputPath = path.join(outputDir, outputFilename);
 
-        await execFileAsync("ffmpeg", [
-          "-y",
-          "-i",
-          inputPath,
-          "-i",
-          frameDiskPath,
-          "-filter_complex",
-          `[0:v]scale=${REQUIRED_MEDIA_WIDTH}:${REQUIRED_MEDIA_HEIGHT}:setsar=1[base];[1:v]scale=${REQUIRED_MEDIA_WIDTH}:${REQUIRED_MEDIA_HEIGHT}:setsar=1[ovr];[base][ovr]overlay=0:0`,
-          "-c:a",
-          "copy",
-          "-preset",
-          "veryfast",
-          outputPath,
-        ]);
+        const filterGraph = `[0:v]scale=${REQUIRED_MEDIA_WIDTH}:${REQUIRED_MEDIA_HEIGHT},setsar=1[base];[1:v]scale=${REQUIRED_MEDIA_WIDTH}:${REQUIRED_MEDIA_HEIGHT},setsar=1[ovr];[base][ovr]overlay=0:0`;
+        await execFileAsync(
+          "ffmpeg",
+          [
+            "-y",
+            "-threads",
+            "2",
+            "-i",
+            inputPath,
+            "-i",
+            frameDiskPath,
+            "-filter_complex",
+            filterGraph,
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-threads",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            outputPath,
+          ],
+          { maxBuffer: 10 * 1024 * 1024 }
+        );
       }
 
       // Persist an assigned copy exclusively under this customer's storage folder.
@@ -292,8 +349,7 @@ async function processBatchJob(params: {
       }
     );
   } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : "Batch processing failed.";
+    const errorMessage = formatProcessError(error);
     console.error(`Batch job ${jobId} failed:`, error);
     await BatchJobModel.updateOne(
       { jobId },
@@ -376,22 +432,65 @@ export async function POST(request: NextRequest) {
     const inputs: SavedInputFile[] = [];
     for (let i = 0; i < sortedFiles.length; i += 1) {
       const file = sortedFiles[i];
+
+      if (mediaTypeRaw === "post" && !isSupportedImageFile(file)) {
+        await rm(tempJobDirToCleanOnValidationError, {
+          recursive: true,
+          force: true,
+        }).catch(() => undefined);
+        return NextResponse.json(
+          {
+            error: `"${file.name}" is not a supported image format (PNG, JPG, JPEG, WebP, GIF, AVIF).`,
+          },
+          { status: 400 }
+        );
+      }
+
+      if (mediaTypeRaw === "reel" && !isSupportedVideoFile(file)) {
+        await rm(tempJobDirToCleanOnValidationError, {
+          recursive: true,
+          force: true,
+        }).catch(() => undefined);
+        return NextResponse.json(
+          {
+            error: `"${file.name}" is not a supported video format (MP4, MOV, WebM, MKV, AVI, M4V).`,
+          },
+          { status: 400 }
+        );
+      }
+
       const buffer = Buffer.from(await file.arrayBuffer());
 
       if (mediaTypeRaw === "post") {
-        const meta = await sharpFn(buffer).metadata();
-        if (!isExactRequiredDimensions(meta.width, meta.height)) {
+        try {
+          const meta = await sharpFn(buffer).rotate().metadata();
+          if (!isExactRequiredDimensions(meta.width, meta.height)) {
+            await rm(tempJobDirToCleanOnValidationError, {
+              recursive: true,
+              force: true,
+            }).catch(() => undefined);
+            return NextResponse.json(
+              {
+                error: formatDimensionError(
+                  `"${file.name}"`,
+                  meta.width,
+                  meta.height
+                ),
+              },
+              { status: 400 }
+            );
+          }
+        } catch (imgErr) {
           await rm(tempJobDirToCleanOnValidationError, {
             recursive: true,
             force: true,
           }).catch(() => undefined);
           return NextResponse.json(
             {
-              error: formatDimensionError(
-                `"${file.name}"`,
-                meta.width,
-                meta.height
-              ),
+              error:
+                imgErr instanceof Error
+                  ? `Could not process image "${file.name}": ${imgErr.message}`
+                  : `Invalid image file "${file.name}".`,
             },
             { status: 400 }
           );
@@ -451,6 +550,8 @@ export async function POST(request: NextRequest) {
     // Remove previous days' batch data only (keeping same-day batches intact).
     await cleanupPreviousDaysBatches(batchDate);
 
+    const plannedAssignments = buildBatchAssignments(inputs, frames);
+
     await BatchJobModel.create({
       jobId,
       mediaType: mediaTypeRaw,
@@ -459,7 +560,7 @@ export async function POST(request: NextRequest) {
       zipName: sanitizedZipName,
       status: "processing",
       processedCount: 0,
-      totalCount: sortedFiles.length,
+      totalCount: plannedAssignments.length,
     });
 
     // Clear reference so finally-style errors don't delete active job temp dir

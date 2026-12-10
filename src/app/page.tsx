@@ -14,7 +14,7 @@ import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { StoryComposerCard } from "@/components/story/StoryComposerCard";
 import { CategoryTables } from "@/components/tables/CategoryTables";
 import { Button } from "@/components/ui/button";
-import { sortByFileSizeAsc } from "@/lib/batch";
+import { buildBatchAssignments, sortByFileSizeAsc } from "@/lib/batch";
 import type { BatchMediaType, Category, ClientFrame, StoryItem } from "@/types";
 
 const CATEGORIES: { key: Category; label: string; dotClass: string }[] = [
@@ -176,26 +176,17 @@ export default function Home() {
 
   const mappedBatchEntries: BatchMappedEntry[] = useMemo(() => {
     const sortedFiles = sortByFileSizeAsc(batchFiles);
-    const frameTotal = availableBatchFrames.length;
-    return sortedFiles.map((fileItem, index) => {
-      if (frameTotal === 0) {
-        return {
-          fileItem,
-          fileNumber: index + 1,
-          frameNumber: null,
-          isLoop: false,
-          targetFrame: null,
-        };
-      }
-      const frameIndex = index % frameTotal;
-      return {
-        fileItem,
-        fileNumber: index + 1,
-        frameNumber: frameIndex + 1,
-        isLoop: index >= frameTotal,
-        targetFrame: availableBatchFrames[frameIndex],
-      };
-    });
+    return buildBatchAssignments(sortedFiles, availableBatchFrames).map(
+      (assignment) => ({
+        assignmentKey: `${assignment.file.id}-${assignment.frame?.id ?? "none"}-${assignment.assignmentIndex}`,
+        fileItem: assignment.file,
+        fileNumber: assignment.fileNumber,
+        frameNumber: assignment.frameNumber,
+        isLoop: assignment.isFrameLoop || assignment.isFileLoop,
+        isFileLoop: assignment.isFileLoop,
+        targetFrame: assignment.frame,
+      })
+    );
   }, [batchFiles, availableBatchFrames]);
 
   const handleAddClient = (newClient: ClientFrame) => {

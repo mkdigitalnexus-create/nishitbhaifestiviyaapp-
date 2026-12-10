@@ -38,11 +38,12 @@ async function validatePngFrameBuffer(
   label: string
 ): Promise<Buffer> {
   const buffer = Buffer.from(await file.arrayBuffer());
-  const metadata = await sharpFn(buffer).metadata();
+  const image = sharpFn(buffer).rotate();
+  const metadata = await image.metadata();
   if (!isExactRequiredDimensions(metadata.width, metadata.height)) {
     throw new Error(formatDimensionError(label, metadata.width, metadata.height));
   }
-  return buffer;
+  return metadata.format === "png" ? buffer : await image.png().toBuffer();
 }
 
 async function saveUploadedFrame(

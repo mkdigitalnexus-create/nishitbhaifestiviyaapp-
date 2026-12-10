@@ -49,6 +49,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { resolveStorageSrc } from "@/lib/media";
 import { assertExactMediaDimensions } from "@/lib/media-client";
+import { IMAGE_ACCEPT_ATTR, isSupportedImageFile } from "@/lib/media-spec";
 import { formatBytes } from "@/lib/zip";
 import { cn } from "@/lib/utils";
 import type { Category, ClientAsset, ClientFrame } from "@/types";
@@ -568,17 +569,16 @@ function EditClientDialog({ client, onSave, onClose }: EditClientDialogProps) {
                 <input
                   ref={slot.ref}
                   type="file"
-                  accept="image/png"
+                  accept={IMAGE_ACCEPT_ATTR}
                   className="sr-only"
                   onChange={async (event) => {
                     const file = event.target.files?.[0];
                     event.target.value = "";
                     if (!file) return;
-                    if (
-                      file.type !== "image/png" &&
-                      !file.name.toLowerCase().endsWith(".png")
-                    ) {
-                      toast.error("Please select a PNG file.");
+                    if (!isSupportedImageFile(file)) {
+                      toast.error(
+                        "Please select a valid image file (PNG, JPG, JPEG, WebP, GIF, AVIF)."
+                      );
                       return;
                     }
                     try {

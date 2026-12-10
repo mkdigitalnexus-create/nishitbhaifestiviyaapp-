@@ -26,8 +26,12 @@ import {
 import { formatBytes } from "@/lib/zip";
 import { assertExactMediaDimensions } from "@/lib/media-client";
 import {
+  IMAGE_ACCEPT_ATTR,
+  isSupportedImageFile,
+  isSupportedVideoFile,
   REQUIRED_MEDIA_HEIGHT,
   REQUIRED_MEDIA_WIDTH,
+  VIDEO_ACCEPT_ATTR,
 } from "@/lib/media-spec";
 import { cn } from "@/lib/utils";
 import type { BatchMediaType, Category, ClientFrame } from "@/types";
@@ -40,10 +44,12 @@ export interface BatchFileItem {
 }
 
 export interface BatchMappedEntry {
+  assignmentKey: string;
   fileItem: BatchFileItem;
   fileNumber: number;
   frameNumber: number | null;
   isLoop: boolean;
+  isFileLoop: boolean;
   targetFrame: ClientFrame | null;
 }
 
@@ -89,8 +95,10 @@ export function BatchUploadCard({
   const [isDragging, setIsDragging] = useState(false);
 
   const isPostMode = mediaType === "post";
-  const acceptedMime = isPostMode ? "image/png" : "video/mp4";
-  const acceptedExt = isPostMode ? ".png" : ".mp4";
+  const acceptedMime = isPostMode ? IMAGE_ACCEPT_ATTR : VIDEO_ACCEPT_ATTR;
+  const acceptedFormatsLabel = isPostMode
+    ? "Image (JPG, PNG, WebP, GIF, AVIF)"
+    : "Video (MP4, MOV, WebM, MKV)";
   const categoryLabel =
     CATEGORY_OPTIONS.find((item) => item.value === category)?.label ?? category;
 
@@ -100,10 +108,9 @@ export function BatchUploadCard({
     let typeRejectedCount = 0;
 
     for (const file of Array.from(fileList)) {
-      const lower = file.name.toLowerCase();
       const matches = isPostMode
-        ? file.type === "image/png" || lower.endsWith(".png")
-        : file.type === "video/mp4" || lower.endsWith(".mp4");
+        ? isSupportedImageFile(file)
+        : isSupportedVideoFile(file);
       if (matches) {
         candidates.push(file);
       } else {
@@ -113,7 +120,7 @@ export function BatchUploadCard({
 
     if (typeRejectedCount > 0) {
       toast.error(
-        `Skipped ${typeRejectedCount} file${typeRejectedCount === 1 ? "" : "s"} — only ${acceptedExt.toUpperCase()} files are accepted in ${isPostMode ? "Posts" : "Reels"} mode.`
+        `Skipped ${typeRejectedCount} file${typeRejectedCount === 1 ? "" : "s"} — only ${acceptedFormatsLabel} files are accepted in ${isPostMode ? "Posts" : "Reels"} mode.`
       );
     }
 
@@ -169,7 +176,7 @@ export function BatchUploadCard({
               )}
             >
               <ImageIcon className="size-3.5" aria-hidden="true" />
-              <span>Posts (PNG)</span>
+              <span>Posts (Image)</span>
             </button>
             <button
               type="button"
@@ -183,7 +190,7 @@ export function BatchUploadCard({
               )}
             >
               <Film className="size-3.5" aria-hidden="true" />
-              <span>Reels (MP4)</span>
+              <span>Reels (Video)</span>
             </button>
           </div>
         </div>
@@ -264,7 +271,7 @@ export function BatchUploadCard({
             multiple
             accept={acceptedMime}
             className="sr-only"
-            aria-label={`Upload multiple ${acceptedExt} files`}
+            aria-label={`Upload multiple ${acceptedFormatsLabel} files`}
             onChange={(event) => {
               void processIncomingFiles(event.target.files);
               event.target.value = "";
@@ -301,13 +308,15 @@ export function BatchUploadCard({
             </div>
             <p className="mt-3 text-sm font-medium text-slate-900">
               Drop multiple{" "}
-              <span className="font-mono">{acceptedExt.toUpperCase()}</span>{" "}
+              <span className="font-mono">
+                {isPostMode ? "JPG / PNG / WebP" : "MP4 / MOV / WebM"}
+              </span>{" "}
               files here, or click to select
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {isPostMode
-                ? `Posts require exact ${REQUIRED_MEDIA_WIDTH}×${REQUIRED_MEDIA_HEIGHT} px PNGs. Same-day batches accumulate; a new date clears previous days' assets.`
-                : `Reels require exact ${REQUIRED_MEDIA_WIDTH}×${REQUIRED_MEDIA_HEIGHT} px MP4s. Same-day batches accumulate; a new date clears previous days' assets.`}
+                ? `Posts support PNG, JPG, JPEG, WebP, GIF, AVIF (exact ${REQUIRED_MEDIA_WIDTH}×${REQUIRED_MEDIA_HEIGHT} px). If fewer files than clients are uploaded, files loop automatically across all remaining clients.`
+                : `Reels support MP4, MOV, WebM, MKV (exact ${REQUIRED_MEDIA_WIDTH}×${REQUIRED_MEDIA_HEIGHT} px). If fewer videos than clients are uploaded, videos loop automatically across all remaining clients.`}
             </p>
           </div>
         </div>
@@ -330,6 +339,9 @@ export function BatchUploadCard({
                 className="rounded-md border-slate-200/80 bg-white font-mono text-[11px] tabular-nums text-slate-700"
               >
                 {files.length} {files.length === 1 ? "file" : "files"}
+                {mappedEntries.length > files.length
+                  ? ` → ${mappedEntries.length} outputs`
+                  : ""}
               </Badge>
               {availableFrames.length === 0 ? (
                 <Badge
@@ -380,7 +392,7 @@ export function BatchUploadCard({
             <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1.5">
               {mappedEntries.map((entry) => (
                 <div
-                  key={entry.fileItem.id}
+                  key={entry.assignmentKey}
                   className={cn(
                     "relative flex w-56 shrink-0 flex-col justify-between gap-2 rounded-lg border bg-white p-3 shadow-xs",
                     entry.targetFrame
@@ -412,7 +424,9 @@ export function BatchUploadCard({
                       {entry.isLoop && (
                         <span className="mt-1 inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700">
                           <Repeat className="size-2.5" aria-hidden="true" />
-                          Loop
+                          {entry.isFileLoop
+                            ? `Reuse File #${entry.fileNumber}`
+                            : "Loop"}
                         </span>
                       )}
                     </div>

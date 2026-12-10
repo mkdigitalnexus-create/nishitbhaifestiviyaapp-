@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { assertExactMediaDimensions } from "@/lib/media-client";
+import { IMAGE_ACCEPT_ATTR, isSupportedImageFile } from "@/lib/media-spec";
 import { cn } from "@/lib/utils";
 import type { Category, ClientFrame } from "@/types";
 
@@ -93,10 +94,8 @@ function FrameDropzone({
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
-    const isPng =
-      file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
-    if (!isPng) {
-      toast.error("Please upload a transparent PNG (.png) file.");
+    if (!isSupportedImageFile(file)) {
+      toast.error("Please upload an image file (PNG, JPG, JPEG, WebP, GIF, AVIF).");
       return;
     }
     try {
@@ -116,7 +115,7 @@ function FrameDropzone({
       <input
         ref={inputRef}
         type="file"
-        accept="image/png"
+        accept={IMAGE_ACCEPT_ATTR}
         className="sr-only"
         aria-label={title}
         onChange={(event) => {

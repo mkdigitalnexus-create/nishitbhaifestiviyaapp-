@@ -117,9 +117,19 @@ export function ZipDownloadCard({
   const completedZipFilename =
     activeJob?.zipFilename ?? sanitizeZipFilename(zipName);
 
+  const uniqueFiles = useMemo(() => {
+    const seen = new Map<string, BatchMappedEntry["fileItem"]>();
+    for (const entry of mappedEntries) {
+      if (!seen.has(entry.fileItem.id)) {
+        seen.set(entry.fileItem.id, entry.fileItem);
+      }
+    }
+    return Array.from(seen.values());
+  }, [mappedEntries]);
+
   const totalRawBytes = useMemo(
-    () => mappedEntries.reduce((sum, entry) => sum + entry.fileItem.size, 0),
-    [mappedEntries]
+    () => uniqueFiles.reduce((sum, item) => sum + item.size, 0),
+    [uniqueFiles]
   );
 
   const resolvedZipFilename = sanitizeZipFilename(zipName);
@@ -147,14 +157,15 @@ export function ZipDownloadCard({
     stopPolling();
 
     const runSignature = batchSignature;
-    const total = mappedEntries.length;
+    const totalOutputs = mappedEntries.length;
+    const uploadCount = uniqueFiles.length;
 
     setJob({
       signature: runSignature,
       jobId: null,
       phase: "processing",
       progress: 0,
-      statusText: `Uploading ${total} ${mediaLabel.toLowerCase()}${total === 1 ? "" : "s"}...`,
+      statusText: `Uploading ${uploadCount} ${mediaLabel.toLowerCase()}${uploadCount === 1 ? "" : "s"} for ${totalOutputs} output${totalOutputs === 1 ? "" : "s"}...`,
       zipFilename: resolvedZipFilename,
     });
 
@@ -164,8 +175,8 @@ export function ZipDownloadCard({
       formData.append("category", category);
       formData.append("date", batchDate);
       formData.append("zipName", resolvedZipFilename.replace(/\.zip$/i, ""));
-      for (const entry of mappedEntries) {
-        formData.append("files", entry.fileItem.file);
+      for (const fileItem of uniqueFiles) {
+        formData.append("files", fileItem.file);
       }
 
       const startResponse = await fetch("/api/batch/process", {
@@ -191,7 +202,7 @@ export function ZipDownloadCard({
         jobId,
         phase: "processing",
         progress: 0,
-        statusText: `Overlaying ${mediaLabel} 0 of ${total}...`,
+        statusText: `Overlaying ${mediaLabel} 0 of ${totalOutputs}...`,
         zipFilename: resolvedZipFilename,
       });
 
@@ -362,7 +373,7 @@ export function ZipDownloadCard({
             <div className="flex items-center justify-between">
               <span className="text-slate-500">Mode</span>
               <span className="font-mono font-medium text-slate-900">
-                {mediaType === "post" ? "Posts (PNG)" : "Reels (MP4)"}
+                {mediaType === "post" ? "Posts (Images)" : "Reels (Videos)"}
               </span>
             </div>
             <div className="flex items-center justify-between">
